@@ -115,9 +115,16 @@
   // 개인정보 안전장치: 글에 휴대전화 번호·주민등록번호가 실수로 들어가도 화면에는 가려서 보여 준다.
   // (기관 대표번호 02-573-7943 같은 일반 전화번호는 그대로 둔다. 글을 올리기 전 점검은 tools/개인정보_점검.py)
   // 업무관리에서 결재자가 휴대전화 번호 공개를 확인·승인한 글(privacyReviewed 에 '휴대전화 번호')은 번호를 가리지 않는다.
+  // 탐지 회피 막기: 전각 숫자(０-９)·유사 하이픈·제로폭 문자로 번호를 숨겨도 가리도록 먼저 정규화한다.
+  function norm(s) {
+    return String(s || '')
+      .replace(/[\uFF10-\uFF19]/g, function (c) { return String.fromCharCode(c.charCodeAt(0) - 0xFEE0); })
+      .replace(/[\u2010-\u2015\u2212\uFF0D]/g, '-')
+      .replace(/[\u200B-\u200D\uFEFF]/g, '');
+  }
   function scrub(s, n) {
     var keepMobile = n && Array.isArray(n.privacyReviewed) && n.privacyReviewed.indexOf('휴대전화 번호') >= 0;
-    s = String(s || '').replace(/(^|[^0-9])(\d{6})\s?-\s?[1-8]\d{6}(?![0-9])/g, '$1$2-*******');
+    s = norm(s).replace(/(^|[^0-9])(\d{6})\s?-\s?[1-8]\d{6}(?![0-9])/g, '$1$2-*******');
     return keepMobile ? s : s.replace(/(^|[^0-9])(01[016789])([-.\s)]?)\d{3,5}([-.\s]?)\d{4,5}(?![0-9])/g, '$1$2$3****$4****');
   }
   function byDateDesc(a, b) { return a.date < b.date ? 1 : a.date > b.date ? -1 : 0; }
@@ -216,7 +223,7 @@
     if (n.place || n.partner || n.press) {
       var dl = el('dl', 'info-list post-info');
       [['일시', n.place || n.partner ? dot(n.date) : ''], ['장소', n.place], ['함께한 곳', n.partner], ['언론사', n.press]].forEach(function (x) {
-        if (x[1]) { dl.appendChild(el('dt', null, x[0])); dl.appendChild(el('dd', null, x[1])); }
+        if (x[1]) { dl.appendChild(el('dt', null, x[0])); dl.appendChild(el('dd', null, scrub(x[1], n))); }
       });
       postBox.appendChild(dl);
     }
@@ -278,6 +285,16 @@
   if (!dlg || typeof dlg.showModal !== 'function') return;
   var KEY = 'popupHide';
   var ID_RE = /^[A-Za-z0-9_-]{1,80}$/;
+  // 개인정보 안전장치: 팝업은 CI 점검을 거쳐도, 만약 주민등록번호·휴대전화 번호가 들어오면 화면에서 가린다.
+  // (글 본문의 scrub 과 같은 기준. 팝업에는 '결재자 공개 승인' 개념이 없으므로 늘 가린다.)
+  function scrub(s) {
+    return String(s || '')
+      .replace(/[\uFF10-\uFF19]/g, function (c) { return String.fromCharCode(c.charCodeAt(0) - 0xFEE0); })
+      .replace(/[\u2010-\u2015\u2212\uFF0D]/g, '-')
+      .replace(/[\u200B-\u200D\uFEFF]/g, '')
+      .replace(/(^|[^0-9])(\d{6})\s?-\s?[1-8]\d{6}(?![0-9])/g, '$1$2-*******')
+      .replace(/(^|[^0-9])(01[016789])([-.\s)]?)\d{3,5}([-.\s]?)\d{4,5}(?![0-9])/g, '$1$2$3****$4****');
+  }
   function today() { var d = new Date(); return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2); }
   try { if (localStorage.getItem(KEY) === today()) return; } catch (e) {}
 
@@ -311,11 +328,11 @@
       box.textContent = '';
       var img = upload(p.image);
       if (img) { var im = el('img', 'popup-img'); im.src = img; im.alt = p.alt || ''; box.appendChild(im); }
-      var h = el('h2', null, p.title); h.id = 'popup-title'; box.appendChild(h);
+      var h = el('h2', null, scrub(p.title)); h.id = 'popup-title'; box.appendChild(h);
       String(p.text || '').split(/\n{2,}/).forEach(function (para) {
         if (!para.trim()) return;
         var pe = el('p');
-        para.split('\n').forEach(function (line, k) { if (k) pe.appendChild(el('br')); pe.appendChild(document.createTextNode(line)); });
+        para.split('\n').forEach(function (line, k) { if (k) pe.appendChild(el('br')); pe.appendChild(document.createTextNode(scrub(line))); });
         box.appendChild(pe);
       });
       var link = safeLink(p.link);

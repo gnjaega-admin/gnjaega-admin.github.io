@@ -18,6 +18,7 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 POSTS = ROOT / "content" / "posts"
+POPUPS = ROOT / "content" / "popups.json"
 
 # 기관이 공개하려고 적는 연락처는 개인정보로 보지 않는다.
 ALLOWED_EMAILS = {"gnjaega@gnjaega.or.kr", "hanareum7943@hanmail.net", "hanareum7943@daum.net", "hanareum7943@daum.com"}
@@ -40,6 +41,19 @@ NAME_TOKEN = re.compile(r"(?<![가-힣○])[" + SUR + r"][가-힣]{2}(?:님)?(?!
 LIST_TITLE = re.compile(r"후원자|명단|명부|합격자|당첨")
 
 
+# 탐지 회피 막기: 전각 숫자·유사 하이픈·제로폭 문자로 번호를 숨겨도 같은 기준으로 찾도록 먼저 정규화한다.
+# (한글·엑셀·한글문서에서 복사해 붙일 때 실제로 흔한 형태. 화면 가림(site.js) 과 같은 기준.)
+_DASHES = "\u2010\u2011\u2012\u2013\u2014\u2015\u2212\uff0d"
+_ZEROWIDTH = "\u200b\u200c\u200d\ufeff"
+_NORM = {ord(c): "-" for c in _DASHES}
+_NORM.update({ord(c): "" for c in _ZEROWIDTH})
+_NORM.update({0xff10 + i: str(i) for i in range(10)})  # 전각 ０-９ → 0-9
+
+
+def normalize(text):
+    return str(text or "").translate(_NORM)
+
+
 def peek(v):
     v = v.strip()
     return v[:4] + "…" if len(v) > 4 else v
@@ -47,7 +61,8 @@ def peek(v):
 
 def check(path):
     d = json.loads(path.read_text(encoding="utf-8"))
-    text = (d.get("title") or "") + "\n" + (d.get("body") or "")
+    # 화면에 함께 공개되는 필드(장소·함께한 곳·언론사)도 제목·본문과 같은 기준으로 점검한다.
+    text = normalize("\n".join(str(d.get(k) or "") for k in ("title", "body", "place", "partner", "press")))
     must, warn = [], []
     for name, pat in MUST:
         hits = pat.findall(text)
@@ -80,6 +95,36 @@ def check(path):
     return d, must, warn
 
 
+def scan_text(text):
+    """글 본문과 같은 기준으로 MUST(고쳐야 함)·CHECK(확인 필요)를 찾는다."""
+    text = normalize(text)
+    must, warn = [], []
+    for name, pat in MUST:
+        hits = pat.findall(text)
+        if hits:
+            must.append(f"{name} {len(hits)}건 ({', '.join(sorted({peek(h) for h in hits})[:3])})")
+    for name, pat in CHECK:
+        hits = [h for h in pat.findall(text) if h.lower() not in ALLOWED_EMAILS]
+        if hits:
+            warn.append(f"{name} {len(hits)}건 ({', '.join(sorted({peek(h) for h in hits})[:3])})")
+    return must, warn
+
+
+def check_popups():
+    """첫 화면 팝업(content/popups.json)도 글과 같은 기준으로 점검한다.
+    팝업은 CI 점검을 거치지 않고 첫 화면에 바로 뜨므로, 글 본문과 똑같이 막아야 한다."""
+    rows = []
+    if not POPUPS.exists():
+        return rows
+    data = json.loads(POPUPS.read_text(encoding="utf-8"))
+    for p in (data.get("items") or []):
+        text = "\n".join(str(p.get(k) or "") for k in ("title", "text", "alt", "linkText"))
+        must, warn = scan_text(text)
+        if must or warn:
+            rows.append((p.get("id") or "(아이디 없음)", p.get("title") or "", must, warn))
+    return rows
+
+
 def main(argv):
     files = [POSTS / f"{a}.json" for a in argv] if argv else sorted(p for p in POSTS.glob("*.json") if p.name != "index.json")
     n_must = n_warn = 0
@@ -96,7 +141,16 @@ def main(argv):
                 print("   [확인 필요]", w)
         n_must += bool(must)
         n_warn += bool(warn) and not must
-    print(f"\n점검한 글 {len(files)}개 · 고쳐야 함 {n_must}개 · 확인 필요 {n_warn}개")
+    popups = check_popups() if not argv else []
+    for pid, ptitle, must, warn in popups:
+        print(f"\n■ 팝업 {pid}  {ptitle}")
+        for m in must:
+            print("   [고쳐야 함]", m)
+        for w in warn:
+            print("   [확인 필요]", w)
+        n_must += bool(must)
+        n_warn += bool(warn) and not must
+    print(f"\n점검한 글 {len(files)}개 · 팝업 {len(popups)}건 표시 · 고쳐야 함 {n_must}개 · 확인 필요 {n_warn}개")
     if n_must:
         print("고쳐야 함: 위 글은 공개하기 전에 해당 내용을 지우거나 가려 주세요.")
     return 1 if n_must else 0
